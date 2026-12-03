@@ -1,0 +1,21 @@
+#!/bin/sh
+# /etc/init.d/ytproxy —— 加速隧道服务的启动脚本（被 LuCI 插件调用）
+BASE=/data/ytproxy
+
+case "$1" in
+	start)	 sh $BASE/ytctl.sh start ;;
+	stop)	 sh $BASE/ytctl.sh stop ;;
+	restart) sh $BASE/ytctl.sh restart ;;
+	status)	 sh $BASE/ytctl.sh status ;;
+	enable)	 ln -sf /etc/init.d/ytproxy /etc/rc.d/S99ytproxy && echo "autostart enabled" ;;
+	disable) rm -f /etc/rc.d/S99ytproxy && echo "autostart disabled" ;;
+	boot)
+		if [ -x /etc/rc.d/S99ytproxy ]; then
+			sh $BASE/ytctl.sh start
+		fi
+		;;
+	*)
+		echo "usage: $0 {start|stop|restart|status|enable|disable|boot}"
+		exit 1
+		;;
+esac
