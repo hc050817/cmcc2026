@@ -1,0 +1,74 @@
+name: Build luci-app-ytproxy (.apk)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang g++ flex bison gawk gettext git \
+            libncurses-dev libssl-dev zlib1g-dev python3 python3-dev \
+            rsync unzip xxd file wget curl ca-certificates
+
+      - name: Download OpenWrt snapshot SDK (qualcommax/ipq60xx)
+        run: |
+          BASE=https://downloads.openwrt.org/snapshots/targets/qualcommax/ipq60xx
+          SDK_FILE=$(curl -sL "$BASE/sha256sums" | grep 'openwrt-sdk' | grep 'tar.xz' | awk '{print $2}' | head -n1)
+          if [ -z "$SDK_FILE" ]; then
+            echo "ERROR: cannot find SDK filename in sha256sums"
+            curl -sL "$BASE/sha256sums" | head -20
+            exit 1
+          fi
+          echo "SDK file: $SDK_FILE"
+          curl -sL -o sdk.tar.xz "$BASE/$SDK_FILE"
+          tar -xf sdk.tar.xz
+          SDK_DIR=$(find . -maxdepth 1 -type d -name 'openwrt-sdk-*' | head -n1)
+          mv "$SDK_DIR" sdk
+          echo "SDK_DIR=$PWD/sdk" >> $GITHUB_ENV
+
+      - name: Update and install feeds
+        working-directory: sdk
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install luci-base luci-compat curl nftables python3-light
+
+      - name: Copy package into SDK
+        run: |
+          cp -r luci-app-ytproxy "$SDK_DIR/package/"
+
+      - name: Configure
+        working-directory: sdk
+        run: |
+          make defconfig
+          echo 'CONFIG_PACKAGE_luci-app-ytproxy=y' >> .config
+          make defconfig
+          grep -E 'CONFIG_PACKAGE_(luci-app-ytproxy|python3-light|curl|nftables)=' .config || true
+
+      - name: Build package
+        working-directory: sdk
+        run: |
+          make -j$(nproc) package/luci-app-ytproxy/compile V=s
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts
+          find "$SDK_DIR/bin" -type f -name '*.apk' -exec cp -v {} artifacts/ \;
+          find "$SDK_DIR/logs" -type f 2>/dev/null | head || true
+          ls -la artifacts/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-ytproxy-apk
+          path: artifacts/*
+          if-no-files-found: error
