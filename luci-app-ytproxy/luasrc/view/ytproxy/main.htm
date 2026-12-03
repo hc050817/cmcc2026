@@ -1,0 +1,379 @@
+<%+header%>
+<%
+local sys  = require "luci.sys"
+local disp = require "luci.dispatcher"
+local fs   = require "luci.fs"
+
+local base      = disp.build_url("admin", "services", "ytproxy")
+local act       = disp.build_url("admin", "services", "ytproxy", "action")
+local login_act = disp.build_url("admin", "services", "ytproxy", "login")
+local cap_url   = disp.build_url("admin", "services", "ytproxy", "png")
+local log_url   = disp.build_url("admin", "services", "ytproxy", "rawlog")
+
+local st = {}
+for line in (sys.exec("/data/ytproxy/ytctl.sh status 2>/dev/null") or ""):gmatch("[^\r\n]+") do
+	local k, v = line:match("^(%w+)=(.*)$")
+	if k then st[k] = v end
+end
+
+local conf = {}
+local cf = io.open("/data/ytproxy/ytpanel.conf", "r")
+if cf then
+	for line in cf:lines() do
+		local k, v = line:match("^([%w_]+)=(.*)$")
+		if k then conf[k] = v end
+	end
+	cf:close()
+end
+
+local eip = "-"
+local mt = fs.stat("/tmp/yt_eip")
+if mt and (os.time() - (tonumber(mt.mtime) or 0) < 20) then
+	eip = (fs.readfile("/tmp/yt_eip") or "-")
+else
+	local raw = sys.exec("curl -s -m 6 -x socks5h://127.0.0.1:1186 http://ip-api.com/json 2>/dev/null") or ""
+	local q = raw:match('"query":"([^"]+)"')
+	if q then
+		eip = string.format("%s %s %s", q, raw:match('"countryCode":"([^"]+)"') or "",
+			raw:match('"city":"([^"]+)"') or "")
+		sys.call("echo '" .. eip .. "' > /tmp/yt_eip")
+	else
+		eip = "（隧道未运行）"
+	end
+end
+
+local upd  = conf.UPDATED or ""
+local upts = 0
+do
+	local y, mo, d, h, mi, se = upd:match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+	if y then
+		upts = os.time{year=tonumber(y), month=tonumber(mo), day=tonumber(d),
+			hour=tonumber(h), min=tonumber(mi), sec=tonumber(se)}
+	end
+end
+local left_days = -1
+if upts > 0 then left_days = math.floor((upts + 604800 - os.time()) / 86400) end
+local need_txt = fs.readfile("/data/ytproxy/renew.need") or ""
+local auto_on  = fs.access("/data/ytproxy/autorenew.on")
+local cron_ok  = fs.access("/etc/rc.d/S99cron") or fs.access("/etc/rc.d/S50cron")
+
+local function dot(ok, txt_on, txt_off)
+	if tostring(ok) == "1" or ok == true then
+		return '<span class="yt-b yt-ok">' .. (txt_on or "运行") .. '</span>'
+	end
+	return '<span class="yt-b yt-no">' .. (txt_off or "停止") .. '</span>'
+end
+
+local function kv(name, val)
+	return '<tr><th>' .. name .. '</th><td>' .. tostring(val or "-") .. '</td></tr>'
+end
+
+local function cred_badge()
+	if left_days < 0 then return '<span class="yt-b yt-unk">未知</span>' end
+	if left_days >= 3 then return '<span class="yt-b yt-ok">剩余 ' .. left_days .. ' 天</span>' end
+	if left_days >= 1 then return '<span class="yt-b yt-warn">剩余 ' .. left_days .. ' 天</span>' end
+	return '<span class="yt-b yt-no">已过期</span>'
+end
+
+local result_json = fs.readfile("/tmp/ytlogin.json") or ""
+local shown = result_json
+	:gsub('"secret"%s*:%s*"[^"]*"', '"secret":"***"')
+	:gsub('"secret_tail"%s*:%s*"[^"]*"', '"secret_tail":"***"')
+	:gsub('"token"%s*:%s*"[^"]*"', '"token":"***"')
+%>
+
+<style>
+.yt-wrap{max-width:980px}
+.yt-tabs{display:flex;gap:2px;border-bottom:2px solid rgba(0,0,0,.12);margin:10px 0 0 0;flex-wrap:wrap}
+.yt-tab{padding:9px 18px;cursor:pointer;border:1px solid transparent;border-bottom:none;
+        border-radius:6px 6px 0 0;font-weight:600;color:inherit;opacity:.62;user-select:none}
+.yt-tab:hover{opacity:.85;background:rgba(0,0,0,.04)}
+.yt-tab.on{opacity:1;background:rgba(0,0,0,.06);border-color:rgba(0,0,0,.12);
+           box-shadow:inset 0 2px 0 #2196f3}
+.yt-panel{display:none;padding:14px 2px}
+.yt-panel.on{display:block}
+.yt-card{border:1px solid rgba(0,0,0,.12);border-radius:8px;padding:12px 14px;margin:0 0 14px 0;
+         background:rgba(127,127,127,.04)}
+.yt-card h4{margin:0 0 10px 0;font-size:14px;font-weight:700}
+.yt-tbl{width:100%;border-collapse:collapse;font-size:13px}
+.yt-tbl th{width:34%;text-align:left;font-weight:600;opacity:.75;padding:6px 8px;
+           border-bottom:1px solid rgba(0,0,0,.07)}
+.yt-tbl td{padding:6px 8px;border-bottom:1px solid rgba(0,0,0,.07);word-break:break-all}
+.yt-tbl tr:last-child th,.yt-tbl tr:last-child td{border-bottom:none}
+.yt-b{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px;font-weight:700}
+.yt-ok{background:rgba(46,125,50,.16);color:#2e7d32}
+.yt-no{background:rgba(198,40,40,.16);color:#c62828}
+.yt-warn{background:rgba(239,108,0,.18);color:#ef6c00}
+.yt-unk{background:rgba(0,0,0,.10);color:inherit}
+.yt-btns{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 0 0}
+.yt-btns form{margin:0}
+.yt-mono{font-family:monospace;font-size:12px;background:rgba(0,0,0,.12);border-radius:6px;
+         padding:8px 10px;max-height:230px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.yt-hint{font-size:12px;opacity:.72;line-height:1.6;margin:6px 0 0 0}
+.yt-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0}
+.yt-in{width:150px}
+.yt-in.wide{width:520px}
+.yt-alert{border-left:4px solid #c62828;background:rgba(198,40,40,.10);padding:8px 12px;
+          border-radius:4px;margin:8px 0;font-size:13px}
+.yt-split{height:1px;background:rgba(0,0,0,.08);margin:12px 0}
+</style>
+
+<div class="yt-wrap">
+<h2 name="content"><%:加速隧道%></h2>
+
+<div class="yt-tabs">
+	<div class="yt-tab" data-tab="status"><%:运行状态%></div>
+	<div class="yt-tab" data-tab="cred"><%:凭据与续期%></div>
+	<div class="yt-tab" data-tab="login"><%:人工登录%></div>
+	<div class="yt-tab" data-tab="adv"><%:高级与日志%></div>
+</div>
+
+<!-- ================= 运行状态 ================= -->
+<div class="yt-panel" id="p-status">
+	<div class="yt-card">
+		<h4><%:链路状态%></h4>
+		<table class="yt-tbl">
+			<%=kv(_("隧道进程"), dot(st.S5, "运行中", "已停止"))%>
+			<%=kv(_("隧道连通"), dot(st.TUN, "正常", "不通"))%>
+			<%=kv(_("分片代理"), dot(st.FRAG, "运行中", "已停止"))%>
+			<%=kv(_("透明分流"), dot(st.RULES, "已启用", "未启用"))%>
+			<%=kv(_("DNS 转发"), dot(st.DNS, "运行中", "已停止"))%>
+			<%=kv(_("守护进程"), dot(st.GUARD, "运行中", "已停止"))%>
+		</table>
+	</div>
+
+	<div class="yt-card">
+		<h4><%:出口与规模%></h4>
+		<table class="yt-tbl">
+			<%=kv(_("出口 IP"), '<span class="yt-mono" style="background:none;padding:0">' .. eip .. '</span>')%>
+			<%=kv(_("节点"), st.NODE or "-")%>
+			<%=kv(_("账号"), st.ACCOUNT or "-")%>
+			<%=kv(_("10800 连接"), st.CONN or "0")%>
+			<%=kv(_("规则 IP 数"), st.YTW or "0")%>
+			<%=kv(_("局域网网段"), st.LAN or "-")%>
+		</table>
+		<% if st.RULES ~= "1" then %>
+		<p class="yt-alert"><%:局域网分流未启用：目前只有路由器自己能走加速，下挂设备仍直连。%></p>
+		<% end %>
+	</div>
+
+	<div class="yt-card">
+		<h4><%:快捷操作%></h4>
+		<div class="yt-btns">
+			<form method="post" action="<%=act%>"><input type="hidden" name="cmd" value="start">
+				<button type="submit" class="cbi-button cbi-button-apply"><%:启动加速%></button></form>
+			<form method="post" action="<%=act%>"><input type="hidden" name="cmd" value="stop">
+				<button type="submit" class="cbi-button cbi-button-reset"><%:全部停止%></button></form>
+			<form method="post" action="<%=act%>"><input type="hidden" name="cmd" value="restart">
+				<button type="submit" class="cbi-button"><%:重启%></button></form>
+			<form method="post" action="<%=act%>"><input type="hidden" name="cmd" value="rules_on">
+				<button type="submit" class="cbi-button"><%:仅开分流%></button></form>
+			<form method="post" action="<%=act%>"><input type="hidden" name="cmd" value="rules_off">
+				<button type="submit" class="cbi-button"><%:仅关分流%></button></form>
+			<form method="get" action="<%=base%>">
+				<button type="submit" class="cbi-button"><%:刷新%></button></form>
+		</div>
+		<p class="yt-hint"><%:「全部停止」立即删除分流规则，全屋回到直连；重启路由器后默认也是直连（除非设了开机自启）。%></p>
+	</div>
+</div>
+
+<!-- ================= 凭据与续期 ================= -->
+<div class="yt-panel" id="p-cred">
+	<div class="yt-card">
+		<h4><%:凭据状态%></h4>
+		<table class="yt-tbl">
+			<%=kv(_("当前账号"), conf.S5_ACCOUNT or "-")%>
+			<%=kv(_("更新时间"), upd ~= "" and upd or "-")%>
+			<%=kv(_("OAuth token"), cred_badge() .. ' <span class="yt-hint" style="display:inline">（有效期 7 天，服务端设定）</span>')%>
+			<%=kv(_("自动续期"), dot(auto_on and "1" or "0", "已开启", "已关闭"))%>
+			<%=kv(_("每日定时任务"), dot(cron_ok and "1" or "0", "已安装", "未安装"))%>
+		</table>
+		<p class="yt-hint">
+			<%:每天 04:23 检查一次：剩余不足 2 天时用已保存的 UNIONPC token 自动换新（先试 refresh_token，失败再走 znxl），成功后重启隧道。
+			这条路径不发短信、不开电脑；只有 UNIONPC token 本身失效时，才需要去「人工登录」页操作一次。%>
+		</p>
+	</div>
+
+	<% if need_txt ~= "" then %>
+	<div class="yt-card">
+		<div class="yt-alert" style="margin:0 0 8px 0"><%:自动续期失败，需要人工登录一次：%></div>
+		<div class="yt-mono"><%=need_txt%></div>
+	</div>
+	<% end %>
+
+	<div class="yt-card">
+		<h4><%:手动续期%></h4>
+		<div class="yt-btns">
+			<form method="post" action="<%=login_act%>"><input type="hidden" name="cmd" value="renew">
+				<button type="submit" class="cbi-button cbi-button-apply"><%:立即续期（用已存 token）%></button></form>
+			<% if auto_on then %>
+			<form method="post" action="<%=login_act%>"><input type="hidden" name="cmd" value="autorenew_off">
+				<button type="submit" class="cbi-button cbi-button-reset"><%:关闭自动续期%></button></form>
+			<% else %>
+			<form method="post" action="<%=login_act%>"><input type="hidden" name="cmd" value="autorenew_on">
+				<button type="submit" class="cbi-button cbi-button-apply"><%:开启自动续期%></button></form>
+			<% end %>
+			<form method="get" action="<%=log_url%>?which=renew" target="_blank">
+				<button type="submit" class="cbi-button"><%:续期日志%></button></form>
+		</div>
+		<% if shown ~= "" then %>
+		<div class="yt-split"></div>
+		<div class="yt-mono"><%=shown%></div>
+		<% end %>
+	</div>
+</div>
+
+<!-- ================= 人工登录 ================= -->
+<div class="yt-panel" id="p-login">
+	<div class="yt-card">
+		<h4><%:什么时候需要这一步%></h4>
+		<p class="yt-hint">
+			<%:只有 UNIONPC token 失效时才需要（换号、改密码、长期不用、或「凭据与续期」页出现红字）。
+			成功后会自动写回配置并重启隧道，不需要在任何电脑上开客户端。%>
+		</p>
+	</div>
+
+	<div class="yt-card">
+		<h4><%:第一步：图形验证码%></h4>
+		<div class="yt-row">
+			<img id="ytcap" src="<%=cap_url%>" width="128" height="44" alt="captcha"
+			     style="border:1px solid rgba(0,0,0,.2);background:#fff;border-radius:4px" />
+			<button type="button" class="cbi-button" id="ytcapbtn"><%:换一张验证码%></button>
+			<span class="yt-hint" id="ytcapmsg" style="display:none">已换新验证码</span>
+		</div>
+	</div>
+
+	<div class="yt-card">
+		<h4><%:第二步：手机号 + 图形码 → 发送短信%></h4>
+		<form method="post" action="<%=login_act%>">
+			<div class="yt-row">
+				<input class="cbi-input-text yt-in" type="text" name="phone" maxlength="11" placeholder="11 位手机号" />
+				<input class="cbi-input-text yt-in" type="text" name="code" maxlength="8" placeholder="图中字符" style="width:110px" />
+				<input type="hidden" name="cmd" value="sms" />
+				<button type="submit" class="cbi-button"><%:发送短信%></button>
+			</div>
+		</form>
+	</div>
+
+	<div class="yt-card">
+		<h4><%:第三步：短信验证码 → 登录并续期%></h4>
+		<form method="post" action="<%=login_act%>">
+			<div class="yt-row">
+				<input class="cbi-input-text yt-in" type="text" name="phone" maxlength="11" placeholder="手机号" />
+				<input class="cbi-input-text yt-in" type="text" name="code" maxlength="8" placeholder="短信码" style="width:110px" />
+				<input type="hidden" name="cmd" value="login" />
+				<button type="submit" class="cbi-button cbi-button-apply"><%:登录并续期%></button>
+			</div>
+		</form>
+	</div>
+
+	<div class="yt-card">
+		<h4><%:备用：直接粘贴 token%></h4>
+		<form method="post" action="<%=login_act%>">
+			<div class="yt-row">
+				<input class="cbi-input-text yt-in wide" type="text" name="token" placeholder="UNIONPCClient..." />
+				<input type="hidden" name="cmd" value="token" />
+				<button type="submit" class="cbi-button"><%:续期%></button>
+			</div>
+		</form>
+		<p class="yt-hint"><%:token 在客户端 system.ini 的 edutoken 里，或本页「凭据与续期」的结果里（已脱敏）。%></p>
+	</div>
+</div>
+
+<!-- ================= 高级与日志 ================= -->
+<div class="yt-panel" id="p-adv">
+	<div class="yt-card">
+		<h4><%:手动配置（一般不用改）%></h4>
+		<form method="post" action="<%=act%>">
+			<input type="hidden" name="cmd" value="save" />
+			<table class="yt-tbl">
+				<tr><th><%:节点 IP%></th><td><input class="cbi-input-text" type="text" name="node_ip"
+					value="<%=conf.NODE_IP or ""%>" placeholder="1.2.3.4" style="width:200px" /></td></tr>
+				<tr><th><%:节点端口%></th><td><input class="cbi-input-text" type="text" name="node_port"
+					value="<%=conf.NODE_PORT or "10800"%>" style="width:110px" /></td></tr>
+				<tr><th><%:账号（19 位）%></th><td><input class="cbi-input-text" type="text" name="account"
+					value="<%=conf.S5_ACCOUNT or ""%>" style="width:240px" /></td></tr>
+				<tr><th><%:密码%></th><td><input class="cbi-input-text" type="password" name="secret"
+					value="<%=conf.S5_SECRET or ""%>" style="width:240px" /></td></tr>
+				<tr><th><%:局域网网段%></th><td><input class="cbi-input-text" type="text" name="lan_cidr"
+					value="<%=conf.LAN_CIDR or ""%>" placeholder="留空自动探测" style="width:240px" /></td></tr>
+			</table>
+			<div class="yt-btns" style="margin-top:10px">
+				<button type="submit" class="cbi-button cbi-button-apply"><%:保存并重启%></button>
+			</div>
+		</form>
+	</div>
+
+	<div class="yt-card">
+		<h4><%:开机自启%></h4>
+		<div class="yt-btns">
+			<form method="post" action="<%=act%>"><input type="hidden" name="cmd" value="enable">
+				<button type="submit" class="cbi-button"><%:设开机自启%></button></form>
+			<form method="post" action="<%=act%>"><input type="hidden" name="cmd" value="disable">
+				<button type="submit" class="cbi-button"><%:取消自启%></button></form>
+		</div>
+		<p class="yt-hint"><%:默认不自启：路由器重启后回到直连，避免升级/断电后把网络带进死胡同。%></p>
+	</div>
+
+	<div class="yt-card">
+		<h4><%:日志%></h4>
+		<div class="yt-btns">
+			<form method="get" action="<%=log_url%>?which=s5tun" target="_blank"><button class="cbi-button"><%:隧道%></button></form>
+			<form method="get" action="<%=log_url%>?which=frag" target="_blank"><button class="cbi-button"><%:分片%></button></form>
+			<form method="get" action="<%=log_url%>?which=redir" target="_blank"><button class="cbi-button"><%:重定向%></button></form>
+			<form method="get" action="<%=log_url%>?which=ytdoh" target="_blank"><button class="cbi-button"><%:DNS%></button></form>
+			<form method="get" action="<%=log_url%>?which=guard" target="_blank"><button class="cbi-button"><%:守护%></button></form>
+			<form method="get" action="<%=log_url%>?which=renew" target="_blank"><button class="cbi-button"><%:续期%></button></form>
+		</div>
+		<div class="yt-split"></div>
+		<div class="yt-mono"><%=sys.exec("tail -n 30 /data/ytproxy/log/s5tun.log 2>/dev/null")%></div>
+	</div>
+</div>
+
+</div>
+
+<script type="text/javascript">//<![CDATA[
+(function(){
+	var capUrl = '<%=cap_url%>';
+	var capImg = document.getElementById('ytcap');
+	var capBtn = document.getElementById('ytcapbtn');
+	var capMsg = document.getElementById('ytcapmsg');
+	if (capBtn && capImg) {
+		capBtn.onclick = function(){
+			capBtn.disabled = true;
+			capImg.src = capUrl + '?t=' + Date.now();
+			capImg.onload = function(){
+				capBtn.disabled = false;
+				if (capMsg) { capMsg.style.display = 'inline'; setTimeout(function(){ capMsg.style.display = 'none'; }, 1500); }
+			};
+			return false;
+		};
+	}
+
+	var tabs = document.querySelectorAll('.yt-tab');
+	var panels = {
+		status: document.getElementById('p-status'),
+		cred:   document.getElementById('p-cred'),
+		login:  document.getElementById('p-login'),
+		adv:    document.getElementById('p-adv')
+	};
+	function show(name) {
+		if (!panels[name]) name = 'status';
+		for (var k in panels) {
+			if (panels[k]) panels[k].className = 'yt-panel' + (k === name ? ' on' : '');
+		}
+		for (var i = 0; i < tabs.length; i++) {
+			tabs[i].className = 'yt-tab' + (tabs[i].getAttribute('data-tab') === name ? ' on' : '');
+		}
+		if (location.hash !== '#' + name) {
+			history.replaceState(null, '', '#' + name);
+		}
+	}
+	for (var i = 0; i < tabs.length; i++) {
+		tabs[i].onclick = function(){ show(this.getAttribute('data-tab')); };
+	}
+	show((location.hash || '').replace('#', '') || 'status');
+})();
+//]]></script>
+
+<%+footer%>
