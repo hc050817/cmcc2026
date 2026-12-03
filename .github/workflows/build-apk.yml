@@ -23,15 +23,18 @@ jobs:
       - name: Download OpenWrt snapshot SDK (qualcommax/ipq60xx)
         run: |
           BASE=https://downloads.openwrt.org/snapshots/targets/qualcommax/ipq60xx
-          SDK_FILE=$(curl -sL "$BASE/sha256sums" | grep 'openwrt-sdk' | grep 'tar.xz' | awk '{print $2}' | head -n1)
+          SDK_FILE=$(curl -sL "$BASE/sha256sums" | grep 'openwrt-sdk' | grep -E '\.tar\.(xz|zst)' | awk '{print $2}' | head -n1)
           if [ -z "$SDK_FILE" ]; then
             echo "ERROR: cannot find SDK filename in sha256sums"
             curl -sL "$BASE/sha256sums" | head -20
             exit 1
           fi
           echo "SDK file: $SDK_FILE"
-          curl -sL -o sdk.tar.xz "$BASE/$SDK_FILE"
-          tar -xf sdk.tar.xz
+          curl -sL -o sdk.pkg "$BASE/$SDK_FILE"
+          case "$SDK_FILE" in
+            *.tar.zst) tar --zstd -xf sdk.pkg ;;
+            *.tar.xz)  tar -xf sdk.pkg ;;
+          esac
           SDK_DIR=$(find . -maxdepth 1 -type d -name 'openwrt-sdk-*' | head -n1)
           mv "$SDK_DIR" sdk
           echo "SDK_DIR=$PWD/sdk" >> $GITHUB_ENV
